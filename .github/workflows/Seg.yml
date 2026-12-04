@@ -1,4 +1,4 @@
-name: Diagnostic PIECES (ne modifie rien)
+name: Diagnostic PIECES 2 (ne modifie rien)
 on:
   workflow_dispatch:
     inputs:
@@ -50,7 +50,7 @@ jobs:
             echo "ERREUR : le fichier telecharge n'est pas un IPA (ce n'est pas un zip)."
             exit 1
           fi
-      - name: Arborescence pieces
+      - name: Arborescence pieces 2
         run: |
           pip install UnityPy
           mkdir -p out
@@ -144,129 +144,91 @@ jobs:
                       die('enfant illisible')
                   res.append(cgo)
               return res
-          # ---------- diagnostic pieces ----------
-          from collections import Counter
+          # ---------- diagnostic pieces 2 ----------
           def pos(go):
               p = read_obj(transform_of(go)).m_LocalPosition
               return p.x, p.y, p.z
-          def go_of_mono(pid):
-              o = objs.get(pid)
-              if o is None or o.type.name != 'MonoBehaviour':
-                  return None
-              try:
-                  raw = o.get_raw_data()
-                  f, gp = struct.unpack_from('<iq', raw, 0)
-                  g = objs.get(gp)
-                  if g is not None and g.type.name == 'GameObject':
-                      return g
-              except Exception:
-                  pass
-              return None
-          chunk_gos = []
-          for pid, o in objs.items():
-              if o.type.name != 'GameObject':
-                  continue
-              try:
-                  nm = o.peek_name()
-              except Exception:
-                  continue
-              if re.match(r'(?i)route_?chunk', nm):
-                  chunk_gos.append((nm, o))
-          chunk_gos.sort(key=lambda x: x[0].lower())
-          print('chunks :', len(chunk_gos))
-          info = {}
-          chunk_mono = {}
-          for i, (nm, go) in enumerate(chunk_gos):
-              acc = {'coin': 0, 'train': 0, 'ramp': 0, 'xs': Counter()}
-              budget = [1500]
-              def walk(g, ax, depth):
-                  if budget[0] <= 0:
-                      return
-                  budget[0] -= 1
-                  low = name_of(g).lower()
-                  x, y, z = pos(g)
-                  if 'coin' in low:
-                      acc['coin'] += 1
-                      acc['xs'][int(round(ax + x))] += 1
-                  if 'train' in low:
-                      acc['train'] += 1
-                  if 'ramp' in low:
-                      acc['ramp'] += 1
-                  for c in children_of(g):
-                      walk(c, ax + x, depth + 1)
-              try:
-                  walk(go, 0, 0)
-                  info[nm] = acc
-                  for tname, o in comp_list(read_obj(go)):
-                      if tname == 'MonoBehaviour':
-                          chunk_mono[o.path_id] = nm
-              except RuntimeError as e:
-                  info[nm] = None
-              if (i + 1) % 25 == 0:
-                  print('  %d / %d' % (i + 1, len(chunk_gos)))
-          # sections qui utilisent chaque chunk + longueur
-          chunk_secs = {}
-          for pid, o in objs.items():
-              if o.type.name != 'GameObject':
-                  continue
-              try:
-                  nm = o.peek_name()
-              except Exception:
-                  continue
-              if not re.match(r'(?i)route_?section', nm) or re.match(r'(?i)route_?section_?group', nm):
-                  continue
-              try:
-                  ms = [c for t, c in comp_list(read_obj(o)) if t == 'MonoBehaviour']
-                  if len(ms) != 1:
-                      continue
-                  raw = ms[0].get_raw_data()
-              except Exception:
-                  continue
-              a, c = struct.unpack_from('<ii', raw, len(raw) - 8)
-              ln = a if a == c else '?'
-              found = set()
-              for q in range(32, len(raw) - 11, 4):
-                  f, p2 = struct.unpack_from('<iq', raw, q)
-                  if f == 0 and p2 in chunk_mono:
-                      found.add(chunk_mono[p2])
-              for ch in found:
-                  chunk_secs.setdefault(ch, []).append('%s [long=%s]' % (nm, ln))
-          out = ['# 1) RESUME : chunk | train / coin / ramp | x des noeuds "coin" (x:nombre) | sections [longueur]', '']
-          order = sorted(info, key=lambda n: ((info[n]['train'], -info[n]['coin']) if info[n] else (9999, 0), n.lower()))
-          for nm in order:
-              a_ = info[nm]
-              if a_ is None:
-                  out.append('%s | illisible' % nm)
-                  continue
-              xs = ' '.join('%d:%d' % (k, v) for k, v in sorted(a_['xs'].items()))
-              out.append('%s | %d / %d / %d | %s | %s' % (nm, a_['train'], a_['coin'], a_['ramp'], xs or '-', ', '.join(chunk_secs.get(nm, [])) or '?'))
-          def dump(go, depth, o_, budget, maxd=6):
+          def header_end(raw):
+              n = struct.unpack_from('<i', raw, 28)[0]
+              return 32 + ((n + 3) & ~3)
+          def words(raw, maxw=40):
+              res = []
+              for q in range(header_end(raw), min(len(raw) - 3, header_end(raw) + 4 * maxw), 4):
+                  i = struct.unpack_from('<i', raw, q)[0]
+                  res.append('    +%3d : %d' % (q, i))
+              return res
+          def mono_raw(go):
+              ms = [o for t, o in comp_list(read_obj(go)) if t == 'MonoBehaviour']
+              return ms[0].get_raw_data() if len(ms) == 1 else None
+          def dump(go, depth, o_, budget, maxd=9):
               if budget[0] <= 0:
                   return
               budget[0] -= 1
               try:
                   x, y, z = pos(go)
+                  comps = [t for t, _ in comp_list(read_obj(go)) if t not in ('Transform', 'RectTransform')]
                   kids = children_of(go) if depth < maxd else []
               except RuntimeError:
                   x = y = z = 0
+                  comps = ['?']
                   kids = []
-              o_.append('%s- %s  pos(%.1f, %.1f, %.1f)' % ('  ' * depth, name_of(go), x, y, z))
+              o_.append('%s- %s  pos(%.1f, %.1f, %.1f) %s' % ('  ' * depth, name_of(go), x, y, z, ','.join(comps)))
               for c in kids:
                   dump(c, depth + 1, o_, budget, maxd)
-          cands = [n for n in order if info[n] and info[n]['train'] == 0 and info[n]['coin'] > 0]
-          cands.sort(key=lambda n: (-info[n]['coin'], n.lower()))
-          out.append('\n\n# 2) ARBORESCENCES (chunks avec pieces et sans train : %d, on affiche les 25 premiers)' % len(cands))
-          gomap = dict(chunk_gos)
-          for nm in cands[:25]:
-              out.append('\n=== %s' % nm)
-              dump(gomap[nm], 1, out, [70])
-          with open('out/pieces_tree.txt', 'w', encoding='utf-8') as w:
+          WANT = ['bonus_long', 'bonus_short', '2_tracks_mid_var_1', '2_tracks_mid_var_2', '1_track_mid_var_1', '1_track_mid_var_2',
+                  'short_2_tracks_mid_var_1', 'short_2_tracks_mid_var_2', 'short_1_track', 'epic']
+          want_names = ['routeChunk_default_' + w for w in WANT]
+          gos = {}
+          for pid, o in objs.items():
+              if o.type.name != 'GameObject':
+                  continue
+              try:
+                  nm = o.peek_name()
+              except Exception:
+                  continue
+              if nm in want_names or nm in ('route_section_default_2_tracks', 'route_section_default_1_track', 'route_section_default_short_2_tracks', 'routeSection_default_bonus_long'):
+                  gos[nm] = o
+          out = []
+          for nm in want_names:
+              go = gos.get(nm)
+              if go is None:
+                  out.append('=== %s : introuvable' % nm)
+                  continue
+              out.append('\n=== CHUNK %s (pathID %d)' % (nm, go.path_id))
+              try:
+                  raw = mono_raw(go)
+                  if raw is not None:
+                      out.append('  donnees du script :')
+                      out += words(raw, 40)
+              except RuntimeError:
+                  pass
+              out.append('  arborescence :')
+              dump(go, 1, out, [350])
+          for nm in ('route_section_default_2_tracks', 'route_section_default_1_track', 'route_section_default_short_2_tracks', 'routeSection_default_bonus_long'):
+              go = gos.get(nm)
+              if go is None:
+                  continue
+              out.append('\n=== SECTION %s (pathID %d)' % (nm, go.path_id))
+              raw = mono_raw(go)
+              if raw is not None:
+                  out.append('  taille=%d' % len(raw))
+                  out += words(raw, 50)
+                  for q in range(32, len(raw) - 11, 4):
+                      f, p2 = struct.unpack_from('<iq', raw, q)
+                      if f == 0 and p2 in objs and objs[p2].type.name == 'MonoBehaviour':
+                          try:
+                              r2 = objs[p2].get_raw_data()
+                              f3, g3 = struct.unpack_from('<iq', r2, 0)
+                              out.append('    +%d -> MonoBehaviour de %s' % (q, objs[g3].peek_name()))
+                          except Exception:
+                              pass
+          with open('out/pieces2_tree.txt', 'w', encoding='utf-8') as w:
               w.write('\n'.join(out) + '\n')
-          print('ecrit : out/pieces_tree.txt,', len(out), 'lignes')
+          print('ecrit : out/pieces2_tree.txt,', len(out), 'lignes')
           PYEOF
           python3 tree.py
           ls -la out
       - uses: actions/upload-artifact@v5
         with:
-          name: pieces-tree
-          path: out/pieces_tree.txt
+          name: pieces2-tree
+          path: out/pieces2_tree.txt
