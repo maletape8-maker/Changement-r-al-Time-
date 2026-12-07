@@ -614,16 +614,18 @@ jobs:
               # Training Mode : un seul bouton, chaque appui passe a l'etat suivant. Quand l'etat est 'Only Impossible',
               # une ligne 'Impossible Type' apparait juste en dessous (Closed, Big barriere, Open, Aleatoire, Low obstacle...).
               TRAIN_TXT = ['Off', 'Row with obstacle', 'Row obstacle +3rows', 'Full Route', 'Racha Cuca', 'Train en mouvement', 'Train Serr\u00e9',
-                           'Tunnel', '3 Rows', 'Only Impossible', 'Pogostick', 'LightSignal', '1 Line Coin', 'Infinite Mode']
+                           'Tunnel', 'Treino Padrao', '1 barri\u00e8res', '3 Rows', 'Only Impossible', 'Pogostick', 'LightSignal', '1 Line Coin', 'Infinite Mode']
               IMP_TXT = ['Closed', 'Big barri\u00e8re', 'Open', 'Alternate', 'Al\u00e9atoire', 'Low obstacle Open', 'Low obstacle Closed',
                          'Low obstacle alternate', 'Low obstacle al\u00e9atoire']
               # Codes lus par le hook Training (octet 0x20 du bloc). Le menu garde son propre numero d'affichage (octet 0x22 pour Training,
               # octet de la ligne pour Impossible Type) et recalcule le code a chaque appui (routine SYNC).
               #   2 Row with Obstacle | 3 Full Route | 4 Racha Cuca | 5 Train en mouvement | 6 3 Rows | 7 Tunnel | 8 Train Serre | 12 Pogostick (Quinha)
               #   14 Row obstacle +3rows | 9 Only Impossible Closed | 10 Only Impossible Open | 11 Only Impossible 3 Barrieres
-              #   13 Only Impossible Alternate | 1 Only Impossible Open Aleatoire | 0 = pas de mode (les 'Low obstacle' n'existent pas encore dans le hook)
+              #   13 Only Impossible Alternate | 1 Only Impossible Open Aleatoire
+              #   Treino Padrao et 1 barrieres sont des options VISUELLES uniquement : leur code reste 0 (aucun mode actif).
+              #   0 = pas de mode (les 'Low obstacle' n'existent pas encore dans le hook)
               HOOK_TRAIN = {'Off': 0, 'Row with obstacle': 2, 'Row obstacle +3rows': 14, 'Full Route': 3, 'Racha Cuca': 4, 'Train en mouvement': 5,
-                            'Train Serr\u00e9': 8, 'Tunnel': 7, '3 Rows': 6, 'Only Impossible': 0, 'Pogostick': 12, 'LightSignal': 0,
+                            'Train Serr\u00e9': 8, 'Tunnel': 7, 'Treino Padrao': 0, '1 barri\u00e8res': 0, '3 Rows': 6, 'Only Impossible': 0, 'Pogostick': 12, 'LightSignal': 0,
                             '1 Line Coin': 0, 'Infinite Mode': 0}
               HOOK_IMP = {'Closed': 9, 'Big barri\u00e8re': 11, 'Open': 10, 'Alternate': 13, 'Al\u00e9atoire': 1, 'Low obstacle Open': 0,
                           'Low obstacle Closed': 0, 'Low obstacle alternate': 0, 'Low obstacle al\u00e9atoire': 0}
@@ -2618,7 +2620,7 @@ jobs:
               print('  Blindado (Epic seulement) : section', nm_t)
           except (SystemExit, ValueError) as e_:
               print('ATTENTION Blindado (Epic) ignore :', e_)
-          # Train serre (Pièce colle / French pattern) : chunk s-b-s-b, longueur 1500 (comme le TXT)
+          # Train serre (PiÃ¨ce colle / French pattern) : chunk s-b-s-b, longueur 1500 (comme le TXT)
           try:
               nm_b = section_of_chunk('routeChunk_default_4_units_3_tracks_s-b-s-b')
               it_b = find_group_items(lambda n_: n_ == nm_b.encode())
