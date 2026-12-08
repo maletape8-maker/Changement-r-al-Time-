@@ -1962,16 +1962,58 @@ jobs:
               for nm, wt, pp in items:
                   out += [w_string(nm), w_i32(wt), w_pptr(pp)]
               return b''.join(out)
-          def patch_default_route(b, group_pptrs, new_dist=0):
+          def parse_sec(b):
+              b=bytes(b)
+              if len(b)<72+12+8: raise ValueError('section trop courte (%d)'%len(b))
+              p=72; lists=[]
+              for _ in range(3):
+                  n=struct.unpack_from('<i',b,p)[0]; p+=4
+                  if n<0 or n>16: raise ValueError('liste de chunks : %d entrees'%n)
+                  ents=[]
+                  for _ in range(n):
+                      ln=struct.unpack_from('<i',b,p)[0]; p+=4
+                      if ln<1 or ln>200 or p+ln>len(b): raise ValueError('nom de chunk illisible')
+                      nm=b[p:p+ln]; p+=align4(ln)
+                      iv=struct.unpack_from('<i',b,p)[0]; p+=4
+                      fl,pid=struct.unpack_from('<iq',b,p); p+=12
+                      ents.append((nm,iv,(fl,pid)))
+                  lists.append(ents)
+              tail=b[p:]
+              if len(tail)<8: raise ValueError('queue de section trop courte')
+              la,lc=struct.unpack_from('<ii',tail,len(tail)-8)
+              if la!=lc or la<1 or la>20000: raise ValueError('longueurs de section incoherentes (%d, %d)'%(la,lc))
+              return b[:72],lists,tail
+          def build_sec(head,lists,tail):
+              out=[head]
+              for ents in lists:
+                  out.append(w_i32(len(ents)))
+                  for nm,iv,pp in ents: out+=[w_string(nm),w_i32(iv),w_pptr(pp)]
+              out.append(tail)
+              return b''.join(out)
+          def set_len(tail,n):
+              return tail[:-8]+struct.pack('<ii',n,n)
+
+          def patch_default_route(b, group_pptrs, new_dist=0, fb_pp=None, jet_pp=None):
               b = bytes(b)
-              if len(b) != 228:
-                  raise ValueError('DefaultRoute : taille %d (attendu 228)' % len(b))
               g = lambda off: struct.unpack_from('<i', b, off)[0]
-              if not (g(44) == 1 and g(64) == 0 and g(68) == 5 and g(132) == 0):
-                  raise ValueError('DefaultRoute : structure inattendue')
-              old_dist = g(136)
-              new = b[:68] + w_i32(len(group_pptrs)) + b''.join(w_pptr(p) for p in group_pptrs) + b[132:136] + w_i32(new_dist) + b[140:]
-              return new, old_dist, [struct.unpack_from('<iq', b, 72 + 12 * k) for k in range(5)]
+              if len(b) == 228:
+                  if not (g(44) == 1 and g(64) == 0 and g(68) == 5 and g(132) == 0):
+                      raise ValueError('DefaultRoute : structure inattendue')
+                  old_dist = g(136)
+                  new = b[:68] + w_i32(len(group_pptrs)) + b''.join(w_pptr(p) for p in group_pptrs) + b[132:136] + w_i32(new_dist) + b[140:]
+                  return new, old_dist, [struct.unpack_from('<iq', b, 72 + 12 * k) for k in range(5)]
+              # nouvelle structure (jeu avec Treino Padrao : cycle 'training_cycle', plus de groupes) : on la remet en structure a groupes
+              # queue fixe de 92 octets : distance, section de secours, tutoriel, 4 entrees, atterrissage jetpack
+              if len(b) < 64 + 92 + 8 or g(44) != 1 or fb_pp is None or jet_pp is None:
+                  raise ValueError('DefaultRoute : taille %d inconnue (228 ou structure Treino Padrao attendues)' % len(b))
+              t = len(b) - 92
+              if g(t + 28) != 4:
+                  raise ValueError('DefaultRoute : queue inattendue')
+              old_dist = g(t)
+              new = (b[:64] + w_i32(0) + w_i32(len(group_pptrs)) + b''.join(w_pptr(p) for p in group_pptrs) + w_i32(0)
+                     + w_i32(new_dist) + w_pptr(fb_pp) + b[t + 16:t + 80] + w_pptr(jet_pp))
+              print('  DefaultRoute : structure Treino Padrao (%d octets) remise a groupes' % len(b))
+              return new, old_dist, []
           def set_zmin(b):
               b = bytearray(b)
               if len(b) < 48:
@@ -2515,10 +2557,25 @@ jobs:
           # zMinimum = 50 sur les sections concernees
           SEC_LEN = {}
           go_sec_t1 = find_go(0, keep_x[0][0].decode('latin1'))
+          # Treino Padrao : on garde les sections d'origine pour fabriquer la section composite (1 track 3 coins + bonus short + combined)
+          RAW_T1 = bytes(mono_of(go_sec_t1).get_raw_data())
+          RAW_BS = bytes(mono_of(go_sec_short).get_raw_data())
+          RAW_CB = bytes(mono_of(find_go(0, keep_x[1][0].decode('latin1'))).get_raw_data())
+          TP_E = None
+          try:
+              _h, _l, _t = parse_sec(RAW_T1)
+              if _l[0] or _l[2]:   # IPA deja Treino Padrao : short_1_track est deja composite -> on la remet a une seule chunk
+                  RAW_T1 = build_sec(_h, [[], [(_l[0] or _l[1])[0]], []], set_len(_t, 1260))
+                  print('  short_1_track etait composite (IPA Treino Padrao) : remise a 1 chunk')
+                  _h, _l, _t = parse_sec(RAW_T1)
+              _first = lambda ls_: (ls_[1] or ls_[0] or ls_[2])[0]
+              TP_E = (_first(_l), _first(parse_sec(RAW_BS)[1]), _first(parse_sec(RAW_CB)[1]), _t)
+          except ValueError as e_:
+              print('ATTENTION Treino Padrao ignore (sections illisibles) :', e_)
           for g_ in [go_sec_short, go_sec_bl, go_sec_t1]:
               mb_z = mono_of(g_)
               try:
-                  nr_z, oz_z = set_zmin(mb_z.get_raw_data())
+                  nr_z, oz_z = set_zmin(RAW_T1 if g_ is go_sec_t1 else mb_z.get_raw_data())
               except ValueError as e:
                   die(str(e))
               print('  section %s _zMinimum : %d -> 50' % (name_of(g_), oz_z))
@@ -2618,7 +2675,7 @@ jobs:
               print('  Blindado (Epic seulement) : section', nm_t)
           except (SystemExit, ValueError) as e_:
               print('ATTENTION Blindado (Epic) ignore :', e_)
-          # Train serre (PiÃ¨ce colle / French pattern) : chunk s-b-s-b, longueur 1500 (comme le TXT)
+          # Train serre (Pièce colle / French pattern) : chunk s-b-s-b, longueur 1500 (comme le TXT)
           try:
               nm_b = section_of_chunk('routeChunk_default_4_units_3_tracks_s-b-s-b')
               it_b = find_group_items(lambda n_: n_ == nm_b.encode())
@@ -2629,14 +2686,22 @@ jobs:
               print('  Train serre (French pattern) : section', nm_b)
           except (SystemExit, ValueError) as e_:
               print('ATTENTION Train serre ignore :', e_)
+          TRAINO_OK = False
           # Pogostick (Only Pogo) : section pogostick_start, longueur 600 (comme le TXT, sans toucher zMinimum)
           try:
               nm_p = 'routeSection_default_pogostick_start'
               it_p = find_group_items(lambda n_: n_ == nm_p.encode())
               if len(it_p) != 1:
                   raise SystemExit('section %s : %d entree(s) dans les groupes' % (nm_p, len(it_p)))
-              open_extra(find_go(5539, nm_p), 600, False)
+              go_p_ = find_go(5539, nm_p)
+              RAW_P = bytes(mono_of(go_p_).get_raw_data())
+              open_extra(go_p_, 600, False)
               extras.append(('pogo', it_p[0]))
+              if TP_E is not None:
+                  _hp = parse_sec(RAW_P)[0]
+                  set_raw(mono_of(go_p_), build_sec(_hp, [[TP_E[0]], [TP_E[1]], [TP_E[2]]], set_len(TP_E[3], 3060)))
+                  TRAINO_OK = True
+                  print('  Treino Padrao : section %s = 1 track 3 coins + bonus short + combined (longueur 3060)' % nm_p)
               print('  Pogostick : section', nm_p)
           except (SystemExit, ValueError) as e_:
               print('ATTENTION Pogostick ignore :', e_)
@@ -2645,7 +2710,10 @@ jobs:
           REST_NATIVE = 0
           try:
               raw_dr = bytes(mono_of(go_route).get_raw_data())
-              f_fb, pid_fb = struct.unpack_from('<iq', raw_dr, 140)
+              if len(raw_dr) == 228:
+                  f_fb, pid_fb = struct.unpack_from('<iq', raw_dr, 140)
+              else:
+                  f_fb, pid_fb = 0, mono_of(find_go(0, 'routeSection_default_fallback')).path_id
               r_fb = objs.get(pid_fb) if f_fb == 0 else None
               if r_fb is None or r_fb.type.name != 'MonoBehaviour':
                   raise SystemExit('section de secours non trouvee (%d, %d)' % (f_fb, pid_fb))
@@ -2703,9 +2771,15 @@ jobs:
               smap = {2: 0, 6: 1, 7: 2, 14: 0}
               for st_ in randmap:
                   smap[st_] = 0   # etat Training -> index dans le groupe : 2 Row, 6 3 Rows (bonus_long), 7 Tunnel, 14 Row + 3 Rows
+              pogo_idx = None
               for key_, it_ in extras:
                   smap[{'racha': 4, 'tops': 5, 'bsb': 8, 'pogo': 12}[key_]] = len(new_items)
+                  if key_ == 'pogo':
+                      pogo_idx = len(new_items)
                   new_items.append((it_[0], EXTRA_W, it_[2]))
+              if TRAINO_OK and pogo_idx is not None:
+                  smap[15] = pogo_idx   # Treino Padrao : toujours la section composite
+                  print('  etat 15 (Treino Padrao) -> index %d' % pogo_idx)
               rest_idx = None
               if rest_item is not None:
                   rest_idx = len(new_items)
@@ -2841,8 +2915,16 @@ jobs:
               NEW_DIST = int(rd_) if rd_ else 240
           except ValueError:
               die('distance_repos doit etre un nombre')
-          new_raw, old_dist, old_groups = patch_default_route(mb_route.get_raw_data(), route_groups, NEW_DIST)
-          if mb_special.path_id not in [g[1] for g in old_groups]:
+          try:
+              fb_pp_ = (0, mono_of(find_go(0, 'routeSection_default_fallback')).path_id)
+              jet_pp_ = (0, mono_of(find_go(0, 'routeSection_default_jetpack_landing')).path_id)
+          except BaseException:
+              fb_pp_ = jet_pp_ = None
+          try:
+              new_raw, old_dist, old_groups = patch_default_route(mb_route.get_raw_data(), route_groups, NEW_DIST, fb_pp_, jet_pp_)
+          except ValueError as e:
+              die(str(e))
+          if old_groups and mb_special.path_id not in [g[1] for g in old_groups]:
               die('le groupe special est absent de la route par defaut')
           print('  route : %d groupes -> %d, distance %d -> %d' % (len(old_groups), len(route_groups), old_dist, NEW_DIST))
           set_raw(mb_route, new_raw)
